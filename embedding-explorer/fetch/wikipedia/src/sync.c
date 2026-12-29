@@ -6,8 +6,7 @@
 #include "sync.h"
 
 /*
- * An article's title without what tells it apart from others of the same name:
- * "Block (company)" -> "Block"
+ * Get company name from article title, ex: Block (company) -> Block
  */
 static char *name_of(const char *article) {
   const char *bracket = strstr(article, " (");
@@ -18,8 +17,7 @@ static char *name_of(const char *article) {
 // Sync linked list of companies with the sp500_companies table
 int wp_sync_companies(Companies *companies) {
 
-  // A page that changed shape reads as no companies, which should not empty the
-  // table
+  // Don't empty the table if the page couldn't be parsed
   if (companies == NULL) {
     fprintf(stderr, "wp_sync_companies: no companies found\n");
     return 1;
@@ -36,14 +34,12 @@ int wp_sync_companies(Companies *companies) {
   sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
   sqlite3_exec(handle, "PRAGMA busy_timeout=5000;", NULL, NULL, NULL);
 
-  // listed marks the companies in the index right now. It is cleared first and
-  // set again by each company synced, so what is left at 0 has been removed
-  // from the index. One transaction, so nobody sees it half way.
+  // Create table if it doesn't exist, begin transaction and unlist everyone
   const char *begin = "CREATE TABLE IF NOT EXISTS sp500_companies ("
                       "  id INTEGER PRIMARY KEY,"
                       "  article TEXT NOT NULL UNIQUE,"
                       "  name TEXT,"
-                      "  desc TEXT," // introduction of the article
+                      "  desc TEXT," // article introduction
                       "  symbol TEXT,"
                       "  sector TEXT,"
                       "  industry TEXT,"
@@ -54,6 +50,7 @@ int wp_sync_companies(Companies *companies) {
                       ");"
                       "BEGIN IMMEDIATE;"
                       "UPDATE sp500_companies SET listed = 0;";
+  // Insert or update company and list it
   const char *upsert =
       "INSERT INTO sp500_companies (article, name, desc, symbol, sector, "
       "industry, headquarters, founded, listed) "
@@ -63,10 +60,11 @@ int wp_sync_companies(Companies *companies) {
       "sector = excluded.sector, industry = excluded.industry, "
       "headquarters = excluded.headquarters, founded = excluded.founded, "
       "listed = 1, "
-      // A changed description clears the vector, so it is embedded again
+      // Clear vector if desc changed, sync.hpp embeds it again
       "vector = CASE WHEN desc IS excluded.desc THEN vector END "
-      // Alphabet is in the table as both GOOGL and GOOG, the first is kept
+      // Skip duplicates, ex: Alphabet is both GOOGL and GOOG
       "WHERE listed = 0;";
+  // Delete companies that left the S&P 500
   const char *end = "DELETE FROM sp500_companies WHERE listed = 0;"
                     "COMMIT;";
 
@@ -77,7 +75,7 @@ int wp_sync_companies(Companies *companies) {
     result = 0;
   }
 
-  // Iterate over the linked list, reusing the prepared statement per row.
+  // Iterate over the linked list, reusing the prepared statement per row
   for (Companies *cur = companies; cur != NULL && !result; cur = cur->next) {
     char *name = name_of(cur->article);
     sqlite3_bind_text(stmt, 1, cur->article, -1, SQLITE_STATIC);
@@ -102,7 +100,7 @@ int wp_sync_companies(Companies *companies) {
             sqlite3_errmsg(handle));
   }
 
-  // Closing without having reached COMMIT leaves the table as it was
+  // Close, undoes everything if COMMIT failed
   sqlite3_finalize(stmt);
   sqlite3_close(handle);
   return result;

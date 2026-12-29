@@ -17,9 +17,9 @@ int yc_sync_companies(Companies *companies) {
   sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
   sqlite3_exec(handle, "PRAGMA busy_timeout=5000;", NULL, NULL, NULL);
 
-  // One transaction, so thousands of rows are written to disk once
+  // Create table if it doesn't exist and begin transaction
   const char *begin = "CREATE TABLE IF NOT EXISTS yc_companies ("
-                      "  id INTEGER PRIMARY KEY," // YC's own
+                      "  id INTEGER PRIMARY KEY," // id from YC
                       "  slug TEXT NOT NULL,"
                       "  name TEXT,"
                       "  tagline TEXT,"
@@ -31,8 +31,7 @@ int yc_sync_companies(Companies *companies) {
                       ");"
                       "BEGIN IMMEDIATE;";
 
-  // Every column in the SET is also in the WHERE, so a company that has not
-  // changed is not written.
+  // Insert company, or update it if something changed
   const char *upsert =
       "INSERT INTO yc_companies (id, slug, name, tagline, description, batch, "
       "status, industry) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
@@ -40,7 +39,7 @@ int yc_sync_companies(Companies *companies) {
       "name = excluded.name, tagline = excluded.tagline, "
       "description = excluded.description, batch = excluded.batch, "
       "status = excluded.status, industry = excluded.industry, "
-      // Changed text clears the vector, so it is embedded again
+      // Clear vector if text changed, sync.hpp embeds it again
       "vector = CASE WHEN tagline IS excluded.tagline "
       "AND description IS excluded.description THEN vector END "
       "WHERE slug IS NOT excluded.slug OR name IS NOT excluded.name "
@@ -56,7 +55,7 @@ int yc_sync_companies(Companies *companies) {
     result = 0;
   }
 
-  // Iterate over the linked list, reusing the prepared statement per row.
+  // Iterate over the linked list, reusing the prepared statement per row
   for (Companies *cur = companies; cur != NULL && !result; cur = cur->next) {
     sqlite3_bind_int64(stmt, 1, (sqlite3_int64)cur->id);
     sqlite3_bind_text(stmt, 2, cur->slug, -1, SQLITE_STATIC);
@@ -78,7 +77,7 @@ int yc_sync_companies(Companies *companies) {
     fprintf(stderr, "yc_companies sync failed: %s\n", sqlite3_errmsg(handle));
   }
 
-  // Closing without having reached COMMIT leaves the table as it was
+  // Close, undoes everything if COMMIT failed
   sqlite3_finalize(stmt);
   sqlite3_close(handle);
   return result;

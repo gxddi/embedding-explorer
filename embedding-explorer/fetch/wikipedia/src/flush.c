@@ -8,13 +8,12 @@
 #include "flush.h"
 
 /*
- * Cut the next table cell out of [*at, end) as the text it renders as, and
- * move *at past it. Returns NULL when there is none left.
+ * Get text of next table cell and move at past it, returns NULL if none left
  */
 static char *next_cell(const char **at, const char *end) {
   char *cell = dp_parse_between(*at, end, "<td>", "</td>", at);
   if (cell != NULL) {
-    char *footnote = strstr(cell, "<sup"); // the [1] after "Virginia"
+    char *footnote = strstr(cell, "<sup"); // ex: Virginia[1]
     if (footnote != NULL) {
       *footnote = '\0';
     }
@@ -24,10 +23,9 @@ static char *next_cell(const char **at, const char *end) {
 }
 
 /*
- * Load(flush) the table of S&P 500 companies in resp into the companies list.
+ * Load(flush) the table of S&P 500 companies in resp into the companies list
  *
- * A row of the table, one cell a line:
- *
+ * ex:
  *   <tr>
  *   <td><a href="https://www.nyse.com/quote/XNYS:MMM">MMM</a></td>
  *   <td><a href="/wiki/3M" title="3M">3M</a></td>
@@ -39,6 +37,7 @@ static char *next_cell(const char **at, const char *end) {
  *   <td>1902</td></tr>
  */
 int wp_flush_sp500_table(const Response *resp, Companies **companies) {
+  // Find table
   cJSON *raw = cJSON_Parse(resp->data);
   cJSON *text = cJSON_GetObjectItem(cJSON_GetObjectItem(raw, "parse"), "text");
   const char *table =
@@ -54,31 +53,32 @@ int wp_flush_sp500_table(const Response *resp, Companies **companies) {
     table_end = table + strlen(table);
   }
 
-  // The first row is the headings
+  // Skip first row (headings)
   const char *row = strstr(table + 1, "<tr>");
   row = row != NULL ? strstr(row + 1, "<tr>") : NULL;
 
+  // Iterate over rows
   while (row != NULL && row < table_end) {
     const char *row_end = strstr(row, "</tr>");
     if (row_end == NULL) {
       break;
     }
 
-    // The company's is the first link with a title, the symbol's has none
+    // First link with a title is the company's article
     char *article = dp_parse_between(row, row_end, "title=\"", "\"", NULL);
     if (article != NULL) {
-      dp_parse_text(article); // "AT&amp;T" to "AT&T"
+      dp_parse_text(article); // AT&amp;T -> AT&T
 
       const char *at = row;
       Companies *company = (Companies *)calloc(1, sizeof(Companies));
       company->article = article;
       company->symbol = next_cell(&at, row_end);
-      free(next_cell(&at, row_end)); // name, the article's title serves as it
+      free(next_cell(&at, row_end)); // name
       company->sector = next_cell(&at, row_end);
       company->industry = next_cell(&at, row_end);
       company->headquarters = next_cell(&at, row_end);
-      free(next_cell(&at, row_end)); // date added to the index
-      free(next_cell(&at, row_end)); // CIK, its number at the SEC
+      free(next_cell(&at, row_end)); // date added
+      free(next_cell(&at, row_end)); // CIK (SEC id)
       company->founded = next_cell(&at, row_end);
 
       *companies = company;
@@ -92,8 +92,7 @@ int wp_flush_sp500_table(const Response *resp, Companies **companies) {
 }
 
 /*
- * Load(flush) the article introductions in resp into the desc of the companies
- * they belong to
+ * Load(flush) the introductions in resp into the desc of each company
  */
 int wp_flush_introductions(const Response *resp, Companies *companies) {
   cJSON *raw = cJSON_Parse(resp->data);
@@ -105,8 +104,8 @@ int wp_flush_introductions(const Response *resp, Companies *companies) {
     return 1;
   }
 
-  // An article that was renamed is answered under its new title:
-  // {"from": "Google Inc", "to": "Google"}
+  // Update titles of renamed articles
+  // ex: {"from": "Google Inc", "to": "Google"}
   cJSON *redirect = NULL;
   cJSON_ArrayForEach(redirect, cJSON_GetObjectItem(query, "redirects")) {
     cJSON *from = cJSON_GetObjectItem(redirect, "from");
@@ -122,7 +121,8 @@ int wp_flush_introductions(const Response *resp, Companies *companies) {
     }
   }
 
-  // {"title": "3M", "extract": "The 3M Company (originally the ..."}
+  // Copy introductions into companies
+  // ex: {"title": "3M", "extract": "The 3M Company (originally the ..."}
   cJSON *page = NULL;
   cJSON_ArrayForEach(page, pages) {
     cJSON *title = cJSON_GetObjectItem(page, "title");

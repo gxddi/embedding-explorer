@@ -1,20 +1,16 @@
 #ifndef YC_TYPES_H
 #define YC_TYPES_H
 
-/*
- * The functions here carry a yc_ prefix, the way the devpost ones carry dp_.
- */
-
 // Companies linked list
 typedef struct Companies {
-  long id;           // YC's own
+  long id;           // id from YC
   char *slug;        // ycombinator.com/companies/<slug>
-  char *name;        // "Airbnb"
-  char *tagline;     // one line
-  char *description; // a few paragraphs, empty for some
-  char *batch;       // "Winter 2009"
-  char *status;      // "Active", "Inactive", "Acquired" or "Public"
-  char *industry;    // "Consumer"
+  char *name;        // ex: Airbnb
+  char *tagline;     // One line
+  char *description; // A few paragraphs, sometimes empty
+  char *batch;       // ex: Winter 2009
+  char *status;      // ex: Active, Inactive, Acquired, Public
+  char *industry;    // ex: Consumer
   struct Companies *next;
 } Companies;
 

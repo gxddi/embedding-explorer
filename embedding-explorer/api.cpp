@@ -1,211 +1,223 @@
-#include <charconv>
-#include <csignal>
+#include <charconv> // from_chars
+#include <csignal>  // Ignoring SIGPIPE
+#include <cstdint>  // types (uint16_t, int32_t, ...)
+#include <cstring>  // memset
+
 #include <iostream>
-#include <stdexcept>
 #include <string>
-#include <string_view>
 #include <thread>
 
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <netinet/in.h> // Main internet addr struct (sockaddr_in)
+#include <sys/socket.h> // C sockets
+#include <unistd.h>     // close()
 
 #include <nlohmann/json.hpp>
 
-#include "database.hpp"
-#include "datasets.hpp"
-#include "embedder.hpp"
-#include "server_tools/http.hpp"
-#include "sync.hpp"
-#include "view.hpp"
+#include "database.hpp"          // sqlite3 helpers
+#include "datasets.hpp"          // List of datasets and their queries
+#include "embedder.hpp"          // Embedding model
+#include "server_tools/http.hpp" // Reading requests, sending responses
+#include "sync.hpp"              // Fetching and embedding in the background
+#include "view.hpp"              // PCA and nearest points
 
-using json = nlohmann::json;
-
-// Local dataset server, at http://127.0.0.1:1026
-//
-// GET /datasets lists them, with the years of each hackathon and yc's batches.
-// GET /datasets/<id> returns one: github, sp500, yc or a hackathon.
-// GET /datasets/hackmit/2018 returns one year of a hackathon.
-// GET /datasets/yc/winter-2021 returns one batch of yc.
-// POST <any of those>/embed accepts {"description": "..."}, and returns the
-// same dataset with where that text lands in it.
-//
-// Sync runs in the background. User embeddings stay in memory.
-//
-// The rest, in the order it is used:
-//   database.hpp  running queries
-//   datasets.hpp  what the datasets are, and where each one comes from
-//   embedder.hpp  text to vector
-//   sync.hpp      fetches and embeds new rows, every hour
-//   view.hpp      vectors to 3D points, categories and nearest points
-
-constexpr int port = 1026;
-
-// What a dataset can be split into, newest first: [2018, 2017] for a hackathon,
-// ["Winter 2021", "Fall 2020"] for yc
+/*
+ * Years of a hackathon or batches of yc, newest first
+ */
 json list_parts(sqlite3 *db, const Dataset &dataset) {
   json parts = json::array();
   if (!has_table(db, dataset))
     return parts;
+
   Statement select = prepare(db, dataset.parts);
-  // Binding a value the query does not ask for does nothing
   sqlite3_bind_text(select.get(), 1, dataset.id, -1, SQLITE_STATIC);
-  while (step(select.get()) == SQLITE_ROW)
-    parts.push_back(column_json(select.get(), 0));
+  while (step(select.get()) == SQLITE_ROW) {
+    parts.push_back(column_json(select.get(), 0)); // ex: 2018, "Winter 2021"
+  }
   return parts;
 }
 
-// {"github": {"label": "GitHub"}, "yc": {"label": ..., "batches": [...]}, ...,
-//  "hackathons": [{"id": "hackmit", "label": "HackMIT", "years": [...]}, ...]}
+/*
+ * Labels of all datasets, with the hackathons in a list of their own
+ */
 json list_datasets(sqlite3 *db) {
-  json list = {{"hackathons", json::array()}};
+  json list;
+  list["hackathons"] = json::array();
+
   for (const Dataset &dataset : datasets) {
+    json item;
+    item["label"] = dataset.label;
+
     if (dataset.is_hackathon) {
-      list["hackathons"].push_back({{"id", dataset.id},
-                                    {"label", dataset.label},
-                                    {"years", list_parts(db, dataset)}});
-      continue;
+      item["id"] = dataset.id;
+      item["years"] = list_parts(db, dataset);
+      list["hackathons"].push_back(item);
+    } else {
+      if (dataset.parts) // only yc has batches
+        item["batches"] = list_parts(db, dataset);
+      list[dataset.id] = item;
     }
-    list[dataset.id] = {{"label", dataset.label}};
-    if (dataset.parts)
-      list[dataset.id]["batches"] = list_parts(db, dataset);
   }
   return list;
 }
 
-bool is_year(const std::string &text) {
-  int year = 0;
-  const char *end = text.data() + text.size();
-  auto [stopped_at, error] = std::from_chars(text.data(), end, year);
-  return error == std::errc() && stopped_at == end && year > 0;
-}
-
-// Find the dataset that "github", "hackmit/2018" or "yc/winter-2021" names, and
-// put what follows the slash in part. Returns null when there is none.
+/*
+ * Find dataset from its name in the path and load what's after the slash into
+ * part. Returns nullptr if it doesn't exist.
+ */
 const Dataset *find_dataset(const std::string &name, std::string &part) {
-  size_t slash = name.find('/');
-  bool has_slash = slash != std::string::npos;
+  std::size_t slash = name.find('/'); // yc/winter-2021
+                                      //   ^
   std::string id = name.substr(0, slash);
-  part = has_slash ? name.substr(slash + 1) : "";
+  if (slash != std::string::npos)
+    part = name.substr(slash + 1);
 
   for (const Dataset &dataset : datasets) {
     if (id != dataset.id)
       continue;
-    if (has_slash && !dataset.parts)
+
+    if (slash != std::string::npos && !dataset.parts) // ex: github/2018
       return nullptr;
-    if (dataset.is_hackathon && !part.empty() && !is_year(part))
-      return nullptr;
+
+    if (dataset.is_hackathon && !part.empty()) { // part has to be a year
+      int year = 0;
+      const char *end = part.data() + part.size();
+      auto parsed = std::from_chars(part.data(), end, year);
+      if (parsed.ec != std::errc() || parsed.ptr != end || year <= 0)
+        return nullptr;
+    }
     return &dataset;
   }
   return nullptr;
 }
 
-void send_error(int client, const std::string &status, const char *message) {
-  send_response(client, status, json{{"error", message}}.dump());
-}
-
-// Answer one request
-void respond(int client, sqlite3 *db, Embedder &embedder, Views &views) {
+/*
+ * Read a client's request, respond and close the connection
+ */
+void handle_client(std::int32_t conn_sfd, sqlite3 *db, Embedder &embedder,
+                   Views &views) {
+  // Read client contents
   Request request;
-  if (!read_request(client, request))
-    return send_error(client, "400 Bad Request", "Invalid request");
+  if (!read_request(conn_sfd, request)) {
+    send_response(conn_sfd, "400 Bad Request",
+                  R"({"error":"Invalid request"})");
+    close(conn_sfd);
+    return;
+  }
 
-  std::string_view path = request.path;
-  path = path.substr(0, path.find('?'));
-
-  if (path == "/datasets" && request.method == "GET")
-    return send_response(client, "200 OK", list_datasets(db).dump());
-
-  // Cut "/datasets/hackmit/2018/embed" down to "hackmit/2018"
-  constexpr std::string_view prefix = "/datasets/", suffix = "/embed";
-  if (!path.starts_with(prefix))
-    return send_error(client, "404 Not Found", "Unknown dataset or route");
-  path.remove_prefix(prefix.size());
-  bool is_embed = path.ends_with(suffix);
+  // Parse path
+  std::string path = request.path.substr(0, request.path.find('?'));
+  std::string name; // ex: github, hackmit/2018, yc/winter-2021
+  if (path.starts_with("/datasets/"))
+    name = path.substr(10);
+  bool is_embed = name.ends_with("/embed");
   if (is_embed)
-    path.remove_suffix(suffix.size());
+    name.resize(name.size() - 6); // remove /embed
 
-  std::string name(path);
-  std::string part;
+  std::string part; // ex: 2018, winter-2021
   const Dataset *dataset = find_dataset(name, part);
-  if (!dataset)
-    return send_error(client, "404 Not Found", "Unknown dataset or route");
-  if (request.method != (is_embed ? "POST" : "GET"))
-    return send_error(client, "405 Method Not Allowed", "Method not allowed");
 
-  if (!is_embed) {
-    auto view = views.get(db, name, *dataset, part);
-    return send_response(client, "200 OK", view->body + "}");
+  /****************************Request Handling****************************/
+  try {
+    if (request.method == "GET" && path == "/datasets") { // List datasets
+      send_response(conn_sfd, "200 OK", list_datasets(db).dump());
+    } else if (!dataset) {
+      send_response(conn_sfd, "404 Not Found",
+                    R"({"error":"Unknown dataset or route"})");
+    } else if (request.method == "GET" && !is_embed) { // GET a dataset
+      auto view = views.get(db, name, *dataset, part);
+      send_response(conn_sfd, "200 OK", view->body + "}");
+    } else if (request.method == "POST" && is_embed) { // Embed client's text
+      // Parse text
+      json body = json::parse(request.body, nullptr, false); // no exceptions
+      std::string text;
+      if (body.is_object() && body.contains("description") &&
+          body["description"].is_string())
+        text = body["description"];
+
+      if (text.empty() || text.size() > 32768) {
+        send_response(conn_sfd, "400 Bad Request",
+                      R"({"error":"description must be 1-32768 bytes"})");
+      } else {
+        // Embed text and place it in the dataset
+        torch::Tensor vector = embedder.embed(text);
+        auto view = views.get(db, name, *dataset, part);
+        send_response(conn_sfd, "200 OK",
+                      views.embed_response(*view, vector, text));
+      }
+    } else { // Malformed request
+      send_response(conn_sfd, "405 Method Not Allowed",
+                    R"({"error":"Method not allowed"})");
+    }
+  } catch (const std::exception &e) {
+    std::cerr << "Request failed: " << e.what() << "\n";
+    send_response(conn_sfd, "500 Internal Server Error",
+                  R"({"error":"Request failed"})");
   }
 
-  json body = json::parse(request.body, nullptr, false); // false: do not throw
-  std::string description;
-  if (body.is_object() && body.contains("description") &&
-      body["description"].is_string())
-    description = body["description"];
-  if (description.empty() || description.size() > max_text_bytes)
-    return send_error(client, "400 Bad Request",
-                      "description must be 1-32768 bytes");
-
-  torch::Tensor vector = embedder.embed(description);
-  auto view = views.get(db, name, *dataset, part);
-  send_response(client, "200 OK",
-                views.embed_response(*view, vector, description));
-}
-
-// Open the port, to this computer only
-int listen_locally() {
-  int listener = socket(AF_INET, SOCK_STREAM, 0);
-  if (listener == -1)
-    throw std::runtime_error("Socket creation failed");
-  int reuse = 1;
-  setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_port = htons(port);
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) <
-          0 ||
-      listen(listener, 64) < 0) {
-    close(listener);
-    throw std::runtime_error("Listen failed");
-  }
-  return listener;
+  // close
+  close(conn_sfd);
 }
 
 int main() {
-  // A client that hangs up early should not end the program
-  std::signal(SIGPIPE, SIG_IGN);
+  std::signal(SIGPIPE, SIG_IGN); // Don't exit when a client hangs up early
+
   try {
+    // Load model and database
     Embedder embedder;
     Database db = open_database();
     Views views(embedder);
 
-    int listener = listen_locally();
-    std::jthread sync(
-        [&](std::stop_token stop) { sync_datasets(stop, embedder, views); });
+    // Create (soon-to-be) listening socket
+    std::int32_t listen_sfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_sfd == -1) {
+      std::cout << "Creation of the socket failed\n";
+      return 1;
+    }
+    int reuse = 1; // Reuse port right after a restart
+    setsockopt(listen_sfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+    // Bind to localhost + port (1026)
+    std::uint16_t port = 1026;
+    struct sockaddr_in server_addr;
+    std::memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(port);
+    server_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(listen_sfd, (sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
+      std::cout << "Bind failed with error: " << errno
+                << "\n"; // ex: EADDRINUSE = 98
+      return 1;
+    }
+
+    // Listen for connections on socket
+    if (listen(listen_sfd, 64) == -1) {
+      std::cout << "Listen failed with error: " << errno << "\n";
+      return 1;
+    }
+
+    // Fetch and embed datasets in the background
+    std::jthread sync(sync_datasets, std::ref(embedder), std::ref(views));
+
     std::cout << "Server running at http://127.0.0.1:" << port << "\n";
 
-    // Serve requests, one thread each so an embed does not hold up a GET.
+    // Server loop
     while (true) {
-      int client = accept(listener, nullptr, nullptr);
-      if (client < 0)
+      std::int32_t conn_sfd = accept(listen_sfd, nullptr, nullptr);
+      if (conn_sfd == -1)
         continue;
-      timeval timeout{5, 0}; // seconds
-      setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-      setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-      std::thread([&, client] {
-        try {
-          respond(client, db.get(), embedder, views);
-        } catch (const std::exception &error) {
-          std::cerr << error.what() << '\n';
-          send_error(client, "500 Internal Server Error", "Request failed");
-        }
-        close(client);
-      }).detach();
+
+      // Give up on clients that stall for 5 seconds
+      struct timeval timeout = {5, 0};
+      setsockopt(conn_sfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+      setsockopt(conn_sfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+
+      // Handle on own thread, embedding is slow and would block other clients
+      std::thread(handle_client, conn_sfd, db.get(), std::ref(embedder),
+                  std::ref(views))
+          .detach();
     }
-  } catch (const std::exception &error) {
-    std::cerr << error.what() << '\n';
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << "\n";
     return 1;
   }
 }

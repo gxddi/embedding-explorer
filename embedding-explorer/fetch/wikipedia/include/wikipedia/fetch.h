@@ -5,12 +5,9 @@
 extern "C" {
 #endif
 /*
- * Fetch the S&P 500 companies from the table in wikipedia's "List of S&P 500
- * companies", with the introduction of each one's article as its description,
- * and sync them into the database.
+ * Fetch S&P 500 companies from Wikipedia and sync them into the database
  *
- * NOTE: Wikipedia's text is licensed CC BY-SA 4.0, so whatever shows it has to
- * credit the article it came from.
+ * NOTE: Wikipedia's text is CC BY-SA 4.0, link to the article when showing it
  */
 int fetch_sp500_companies(void);
 #ifdef __cplusplus

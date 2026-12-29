@@ -16,15 +16,11 @@
   WP_API "&action=query&prop=extracts&exintro=1&explaintext=1&redirects=1"     \
          "&exlimit=20&titles="
 
-// The API gives at most 20 introductions per request
-#define WP_PER_REQUEST 20
-
-// It answers 429 once requests come too fast, one every 6 seconds
-// is slow enough. The S&P 500 takes 27 requests, so about 3 minutes.
-#define WP_DELAY_SECONDS 6
+#define WP_PER_REQUEST 20  // Max introductions per request
+#define WP_DELAY_SECONDS 6 // Faster gets HTTP 429 (too many requests)
 
 /*
- * Fetch from the API, treating an HTTP error as a failure too
+ * Wait for the rate limit, then fetch link
  */
 static int call_wikipedia(const char *link, Response *resp) {
   long status = 0;
@@ -44,13 +40,13 @@ static int call_wikipedia(const char *link, Response *resp) {
 }
 
 /*
- * Fetch the introduction of every company's article, 20 articles at a time
+ * Fetch introduction of each company's article
  */
 static int fetch_introductions(Companies *companies) {
   Companies *cur = companies;
   while (cur != NULL) {
 
-    // Join the next 20 titles with "|", as in &titles=3M|A.%20O.%20Smith
+    // Append next 20 titles to link, ex: &titles=3M%7CA.%20O.%20Smith
     char link[8192] = WP_INTRODUCTIONS;
     for (int i = 0; i < WP_PER_REQUEST && cur != NULL; i++, cur = cur->next) {
       char *title = curl_easy_escape(NULL, cur->article, 0);
@@ -59,6 +55,7 @@ static int fetch_introductions(Companies *companies) {
       curl_free(title);
     }
 
+    // Perform request and flush introductions into companies
     Response resp;
     if (call_wikipedia(link, &resp)) {
       return 1;
@@ -73,18 +70,20 @@ static int fetch_introductions(Companies *companies) {
 }
 
 /*
- * Fetch the S&P 500, from the table that lists it
+ * Fetch S&P 500 companies and sync them into the database
  */
 int fetch_sp500_companies(void) {
   Response resp;
   Companies *companies = NULL;
 
+  // Fetch table of companies
   if (call_wikipedia(WP_SP500, &resp)) {
     return 1;
   }
   int result = wp_flush_sp500_table(&resp, &companies);
   dp_types_free_response(&resp);
 
+  // Fetch introductions, then sync companies with database
   if (!result) result = fetch_introductions(companies);
   if (!result) result = wp_sync_companies(companies);
   wp_types_free_companies(companies);

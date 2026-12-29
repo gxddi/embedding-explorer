@@ -1,19 +1,15 @@
 #ifndef WP_TYPES_H
 #define WP_TYPES_H
 
-/*
- * The functions here carry a wp_ prefix, the way the devpost ones carry dp_.
- */
-
 // Companies linked list
 typedef struct Companies {
-  char *symbol;       // "MMM"
-  char *sector;       // "Industrials"
-  char *industry;     // "Industrial Conglomerates"
-  char *headquarters; // "Saint Paul, Minnesota"
-  char *founded;      // "1902", but also "2013 (1888)", so not a number
-  char *article;      // title of its wikipedia article, "Lowe's"
-  char *desc;         // the introduction of that article
+  char *symbol;       // ex: MMM
+  char *sector;       // ex: Industrials
+  char *industry;     // ex: Industrial Conglomerates
+  char *headquarters; // ex: Saint Paul, Minnesota
+  char *founded;      // ex: 1902, 2013 (1888)
+  char *article;      // Article title, ex: Lowe's
+  char *desc;         // Article introduction
   struct Companies *next;
 } Companies;
 

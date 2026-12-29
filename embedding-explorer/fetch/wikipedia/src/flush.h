@@ -10,8 +10,7 @@
 int wp_flush_sp500_table(const Response *resp, Companies **companies);
 
 /*
- * Load(flush) the article introductions in resp into the desc of the companies
- * they belong to
+ * Load(flush) the introductions in resp into the desc of each company
  */
 int wp_flush_introductions(const Response *resp, Companies *companies);
 

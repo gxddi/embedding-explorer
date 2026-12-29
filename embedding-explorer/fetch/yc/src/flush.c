@@ -7,7 +7,7 @@
 #include "flush.h"
 
 /*
- * Copy out one of a company's strings, or NULL when it has none
+ * Copy string from a JSON object, returns NULL if it's missing
  */
 static char *string_of(const cJSON *item, const char *key) {
   const cJSON *value = cJSON_GetObjectItem(item, key);
@@ -15,11 +15,9 @@ static char *string_of(const cJSON *item, const char *key) {
 }
 
 /*
- * Load(flush) the companies in resp into the companies list.
+ * Load(flush) the companies in resp into the companies list
  *
- * The response is one array, and each company in it looks like this, along with
- * some fields that are not used:
- *
+ * ex:
  *   {"id": 5, "slug": "circuithub", "name": "CircuitHub",
  *    "one_liner": "On-Demand Electronics Manufacturing",
  *    "long_description": "CircuitHub offers on-demand electronics ...",
@@ -33,6 +31,7 @@ int yc_flush_companies(const Response *resp, Companies **companies) {
     return 1;
   }
 
+  // Iterate over companies
   cJSON *item = NULL;
   cJSON_ArrayForEach(item, items) {
     cJSON *id = cJSON_GetObjectItem(item, "id");
@@ -42,6 +41,7 @@ int yc_flush_companies(const Response *resp, Companies **companies) {
       continue;
     }
 
+    // Append to list
     Companies *company = (Companies *)malloc(sizeof(Companies));
     company->id = (long)id->valuedouble;
     company->slug = slug;
