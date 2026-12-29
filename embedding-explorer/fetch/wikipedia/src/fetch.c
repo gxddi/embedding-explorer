@@ -16,8 +16,10 @@
   WP_API "&action=query&prop=extracts&exintro=1&explaintext=1&redirects=1"     \
          "&exlimit=20&titles="
 
-#define WP_PER_REQUEST 20  // Max introductions per request
-#define WP_DELAY_SECONDS 6 // Faster gets HTTP 429 (too many requests)
+#define WP_PER_REQUEST 20   // Max introductions per request
+#define WP_DELAY_SECONDS 6  // Faster gets HTTP 429 (too many requests)
+#define WP_RETRY_SECONDS 60 // Wait after an HTTP 429
+#define WP_TRIES 5          // Give up after 5 HTTP 429s in a row
 
 /*
  * Wait for the rate limit, then fetch link
@@ -25,18 +27,26 @@
 static int call_wikipedia(const char *link, Response *resp) {
   long status = 0;
   sleep(WP_DELAY_SECONDS);
-  if (dp_call_url(link, resp, &status)) {
-    return 1;
-  }
-  if (status < 200 || status >= 300) {
+
+  for (int i = 0; i < WP_TRIES; i++) {
+    if (dp_call_url(link, resp, &status)) {
+      return 1;
+    }
+    if (status >= 200 && status < 300) {
+      return 0;
+    }
     fprintf(stderr,
             "fetch/wikipedia/src/fetch.c (call_wikipedia): %s returned HTTP "
             "%ld\n",
             link, status);
     dp_types_free_response(resp);
-    return 1;
+
+    if (status != 429) { // Not a rate limit, trying again won't help
+      return 1;
+    }
+    if (i < WP_TRIES - 1) sleep(WP_RETRY_SECONDS);
   }
-  return 0;
+  return 1;
 }
 
 /*
