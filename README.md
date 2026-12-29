@@ -38,6 +38,12 @@ Requirements:
 ### Guide
 TBA
 
+## Data
+- GitHub's 1000 most starred repos, embedded from their readmes
+- Projects submitted to UofTHacks, Hack the North, TreeHacks and HackMIT, embedded from their Devpost write-ups
+- S&P 500 companies, embedded from the introductions of their Wikipedia articles. Those texts are licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and each point links to its article
+- Y Combinator companies, embedded from their descriptions in YC's directory, by way of [yc-oss](https://github.com/yc-oss/api)
+
 ## Motivations
 Originally created to index GitHub and DevPost to find projects similar to the ones I was working on but realized that this is pretty much just [Exa](https://exa.ai/). 
 

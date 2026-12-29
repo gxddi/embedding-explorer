@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_PROJECT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/embedding-explorer")
 
-set(SOURCES "${CMAKE_PROJECT_DIR}/explorer.cpp")
+set(SOURCES "${CMAKE_PROJECT_DIR}/api.cpp")
 
 add_executable(${PROJECT_NAME} ${SOURCES})
 
@@ -101,6 +101,32 @@ target_compile_definitions(dp.sync PRIVATE
 target_link_libraries(dp.fetch PRIVATE sqlite3 curl cjson dp.call dp.flush dp.parse dp.sync dp.types) # link sub libraries and include path
 target_link_libraries(${PROJECT_NAME} PRIVATE dp.fetch)
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_PROJECT_DIR}/fetch/devpost/include")
+
+# Include and link fetch/wikipedia, it downloads and reads html with dp.call and dp.parse
+add_library(wp.fetch STATIC
+    "${CMAKE_PROJECT_DIR}/fetch/wikipedia/src/fetch.c"
+    "${CMAKE_PROJECT_DIR}/fetch/wikipedia/src/flush.c"
+    "${CMAKE_PROJECT_DIR}/fetch/wikipedia/src/sync.c"
+    "${CMAKE_PROJECT_DIR}/fetch/wikipedia/src/types.c")
+target_compile_definitions(wp.fetch PRIVATE
+    EXPLORER_DB_PATH="${CMAKE_PROJECT_DIR}/data/main.db")
+target_include_directories(wp.fetch PRIVATE "${CMAKE_PROJECT_DIR}/fetch")
+target_link_libraries(wp.fetch PRIVATE sqlite3 curl cjson dp.call dp.parse dp.types)
+target_link_libraries(${PROJECT_NAME} PRIVATE wp.fetch)
+target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_PROJECT_DIR}/fetch/wikipedia/include")
+
+# Include and link fetch/yc, it downloads with dp.call
+add_library(yc.fetch STATIC
+    "${CMAKE_PROJECT_DIR}/fetch/yc/src/fetch.c"
+    "${CMAKE_PROJECT_DIR}/fetch/yc/src/flush.c"
+    "${CMAKE_PROJECT_DIR}/fetch/yc/src/sync.c"
+    "${CMAKE_PROJECT_DIR}/fetch/yc/src/types.c")
+target_compile_definitions(yc.fetch PRIVATE
+    EXPLORER_DB_PATH="${CMAKE_PROJECT_DIR}/data/main.db")
+target_include_directories(yc.fetch PRIVATE "${CMAKE_PROJECT_DIR}/fetch")
+target_link_libraries(yc.fetch PRIVATE sqlite3 curl cjson dp.call dp.types)
+target_link_libraries(${PROJECT_NAME} PRIVATE yc.fetch)
+target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_PROJECT_DIR}/fetch/yc/include")
 
 # Include modules
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_PROJECT_DIR}/modules/")
