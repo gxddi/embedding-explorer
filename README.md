@@ -1,4 +1,4 @@
-![Embedding Explorer Graph](docs/embedding-explorer.png)
+![Embedding Explorer point cloud](docs/embedding-explorer.webp)
 # Embedding Explorer
 
 Implementation of Hugging Face's AutoModel to load open embedding models and create vector databases of popular online datasets of personal interest (e.g. Top Github repos, Devpost submissions to hackathons of interest) and visualize them in 3D w/ PCA.
